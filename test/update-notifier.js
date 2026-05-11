@@ -69,3 +69,79 @@ test('don\'t initialize configStore when NODE_ENV === "test"', async t => {
 	const notifier = updateNotifier(generateSettings());
 	t.is(notifier.config, undefined);
 });
+
+test('check() loads cached update info using current package version and clears cache', async t => {
+	const {default: UpdateNotifier} = await esmock('../update-notifier.js', {
+		'is-in-ci': false,
+	});
+
+	const notifier = new UpdateNotifier(generateSettings());
+	configstorePath = notifier.config.path;
+
+	notifier.config.set('update', {
+		latest: '1.0.0',
+		current: '0.0.1',
+		type: 'major',
+		name: 'update-notifier-tester',
+	});
+
+	notifier.check();
+
+	t.deepEqual(notifier.update, {
+		latest: '1.0.0',
+		current: '0.0.2',
+		type: 'major',
+		name: 'update-notifier-tester',
+	});
+
+	t.is(notifier.config.get('update'), undefined);
+});
+
+test('check() spawns a background update check only after the configured interval elapses', async t => {
+	const spawns = [];
+	const fakeChild = {
+		unrefCalled: false,
+		unref() {
+			this.unrefCalled = true;
+		},
+	};
+
+	const {default: UpdateNotifier} = await esmock('../update-notifier.js', {
+		'node:child_process': {
+			spawn(...arguments_) {
+				spawns.push(arguments_);
+				return fakeChild;
+			},
+		},
+		'is-in-ci': false,
+	});
+
+	const notifier = new UpdateNotifier({
+		...generateSettings(),
+		updateCheckInterval: 60_000,
+	});
+	configstorePath = notifier.config.path;
+
+	notifier.check();
+	t.is(spawns.length, 0);
+
+	notifier.config.set('lastUpdateCheck', Date.now() - 60_001);
+	notifier.check();
+
+	t.is(spawns.length, 1);
+	t.true(fakeChild.unrefCalled);
+	t.is(spawns[0][0], process.execPath);
+	t.true(spawns[0][1][0].endsWith('check.js'));
+	t.deepEqual(JSON.parse(spawns[0][1][1]), {
+		pkg: {
+			name: 'update-notifier-tester',
+			version: '0.0.2',
+		},
+		distTag: 'latest',
+		updateCheckInterval: 60_000,
+	});
+	t.like(spawns[0][2], {
+		detached: true,
+		stdio: 'ignore',
+	});
+});
